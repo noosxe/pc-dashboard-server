@@ -82,16 +82,17 @@ func TestIconExtractor_ExtractFromHints(t *testing.T) {
 		t.Fatal("Expected successfully extracted base64 icon from raw RGB image hint, got empty string")
 	}
 
-	// 3. Test validation constraint: oversized dimensions
-	hintValOversized := []interface{}{
-		int32(600), int32(600), int32(2400), true, int32(8), int32(4), make([]byte, 600*2400),
+	// 3. Large raw images are downscaled; absurd ones are rejected.
+	large := func(side int) map[string]dbus.Variant {
+		return map[string]dbus.Variant{"icon_data": dbus.MakeVariant([]interface{}{ // deprecated key
+			int32(side), int32(side), int32(side * 4), true, int32(8), int32(4), make([]byte, side*side*4),
+		})}
 	}
-	hintsOversized := map[string]dbus.Variant{
-		"icon_data": dbus.MakeVariant(hintValOversized), // deprecated key
+	if got := decodeResult(t, extractor.Extract("TestApp", "", large(600))).Bounds(); got.Dx() != 96 || got.Dy() != 96 {
+		t.Errorf("expected 600x600 to be downscaled to 96x96, got %v", got)
 	}
-	base64Oversized := extractor.Extract("TestApp", "", hintsOversized)
-	if base64Oversized != "" {
-		t.Error("Expected resolution failure for oversized raw image, but got a result")
+	if extractor.Extract("TestApp", "", large(4097)) != "" {
+		t.Error("Expected resolution failure for raw image beyond the input limit, but got a result")
 	}
 }
 
@@ -128,7 +129,7 @@ func TestIconExtractor_ExtractFromPath(t *testing.T) {
 		t.Fatal("Expected base64 output from file:// URI, got empty")
 	}
 
-	// 3. Size limit verification: create file > 150KB
+	// 3. A large file that is not an image is rejected
 	tempHuge := filepath.Join(tempDir, "huge_icon.png")
 	hugeFile, err := os.Create(tempHuge)
 	if err != nil {
@@ -139,20 +140,17 @@ func TestIconExtractor_ExtractFromPath(t *testing.T) {
 
 	resHuge := extractor.Extract("", tempHuge, nil)
 	if resHuge != "" {
-		t.Error("Expected extractor to reject file exceeding 150KB size cap, but got output")
+		t.Error("Expected extractor to reject an undecodable file, but got output")
 	}
 }
 
 // Test the pure-Go aspect ratio preserving resizing utility.
 func TestIconExtractor_ResizeImage(t *testing.T) {
-	logger := testLogger()
-	extractor := NewIconExtractor(logger)
-
 	// Create high resolution 200x100 canvas
 	img := image.NewNRGBA(image.Rect(0, 0, 200, 100))
 
 	// Downscale maintaining aspect ratio to max 96x96
-	resized := extractor.resizeImage(img, 96, 96)
+	resized := resizeImage(img, 96, 96)
 	bounds := resized.Bounds()
 
 	// Original ratio 2.0 (200/100). Max width 96 -> New height should be 48 (96/2.0)
