@@ -22,7 +22,7 @@ func isSVG(path string, data []byte) bool {
 }
 
 // rasterizeSVG renders an SVG with its longer side at the target size. The
-// client cannot decode SVG itself.
+// client cannot decode SVG itself. Only call it from the worker process.
 func rasterizeSVG(data []byte) (img image.Image, err error) {
 	if len(data) > maxSVGBytes {
 		return nil, errors.New("SVG exceeds the input size limit")
