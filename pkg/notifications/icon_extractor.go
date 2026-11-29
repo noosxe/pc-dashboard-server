@@ -1,15 +1,10 @@
 package notifications
 
 import (
-	"bytes"
-	"encoding/base64"
 	"image"
-	"image/png"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -18,7 +13,7 @@ import (
 type IconExtractor struct {
 	logger *slog.Logger
 	lookup *iconLookup
-	cache  sync.Map // maps string (file path) to string (data URI)
+	files  fileCache
 }
 
 // NewIconExtractor instantiates a thread-safe IconExtractor.
@@ -135,7 +130,7 @@ func (e *IconExtractor) decodeImageHint(rawImage dbus.Variant) string {
 	rowstride := int(rs)
 
 	// Security Constraint: Reject massive canvases to avoid memory spikes/exhaustion
-	if width <= 0 || height <= 0 || width > 512 || height > 512 || bits != 8 {
+	if width <= 0 || height <= 0 || width > maxInputSide || height > maxInputSide || bits != 8 {
 		e.logger.Warn("Skipping dynamic notification image hint due to validation failure",
 			"width", width, "height", height, "bits", bits)
 		return ""
@@ -156,9 +151,6 @@ func (e *IconExtractor) decodeImageHint(rawImage dbus.Variant) string {
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			srcIdx := y*rowstride + x*int(channels)
-			if srcIdx+int(channels) > len(data) {
-				continue
-			}
 			destIdx := img.PixOffset(x, y)
 
 			if channels == 4 {
@@ -166,125 +158,19 @@ func (e *IconExtractor) decodeImageHint(rawImage dbus.Variant) string {
 				img.Pix[destIdx+1] = data[srcIdx+1] // G
 				img.Pix[destIdx+2] = data[srcIdx+2] // B
 				img.Pix[destIdx+3] = data[srcIdx+3] // A (Alpha)
-			} else if channels == 3 {
+			} else {
 				img.Pix[destIdx] = data[srcIdx]     // R
 				img.Pix[destIdx+1] = data[srcIdx+1] // G
 				img.Pix[destIdx+2] = data[srcIdx+2] // B
 				img.Pix[destIdx+3] = 255            // A (Opaque)
-			} else {
-				return "" // Unsupported channel configurations (e.g. grayscale)
 			}
 		}
 	}
 
-	// Aspect-ratio preserving downscale to 96x96 to save bandwidth
-	var finalImg image.Image = img
-	if width > 96 || height > 96 {
-		finalImg = e.resizeImage(img, 96, 96)
-	}
-
-	// Compress to PNG bytes
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, finalImg); err != nil {
-		e.logger.Error("Failed to encode extracted raw notification image to PNG", "error", err)
-		return ""
-	}
-
-	// Security Constraint: Enforce strict payload size limit (150 KB)
-	if buf.Len() > 153600 {
-		e.logger.Warn("Omitting resolved dynamic icon exceeding payload limit", "size", buf.Len())
-		return ""
-	}
-
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
-}
-
-// ExtractFromPath reads, validates, and Base64-encodes absolute local file paths or file URIs.
-func (e *IconExtractor) ExtractFromPath(path string) string {
-	if path == "" {
-		return ""
-	}
-
-	// Clear standard file URI prefix if present
-	if strings.HasPrefix(path, "file://") {
-		path = strings.TrimPrefix(path, "file://")
-	}
-
-	// Verify the path is absolute and exists
-	if !filepath.IsAbs(path) {
-		return ""
-	}
-
-	// Check cache first
-	if cachedVal, ok := e.cache.Load(path); ok {
-		return cachedVal.(string)
-	}
-
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return ""
-	}
-
-	// Security Constraint: Restrict file read to reasonable limits (150 KB)
-	if info.Size() > 153600 {
-		e.logger.Warn("Skipping notification icon file exceeding payload size limit", "path", path, "size", info.Size())
-		return ""
-	}
-
-	data, err := os.ReadFile(path)
+	result, err := encodePNG(resizeImage(img, targetIconSize, targetIconSize))
 	if err != nil {
+		e.logger.Warn("Failed to encode raw notification image", "error", err)
 		return ""
 	}
-
-	base64Data := base64.StdEncoding.EncodeToString(data)
-	ext := strings.ToLower(filepath.Ext(path))
-	var mimeType string
-	switch ext {
-	case ".svg":
-		mimeType = "data:image/svg+xml;base64,"
-	case ".png":
-		mimeType = "data:image/png;base64,"
-	case ".jpg", ".jpeg":
-		mimeType = "data:image/jpeg;base64,"
-	default:
-		mimeType = "data:image/png;base64,"
-	}
-
-	result := mimeType + base64Data
-	e.cache.Store(path, result)
 	return result
-}
-
-// resizeImage downscales NRGBA images keeping their original aspect ratio via nearest-neighbor mapping.
-func (e *IconExtractor) resizeImage(img image.Image, maxW, maxH int) image.Image {
-	bounds := img.Bounds()
-	w := bounds.Dx()
-	h := bounds.Dy()
-	if w <= maxW && h <= maxH {
-		return img
-	}
-
-	ratio := float64(w) / float64(h)
-	newW, newH := maxW, maxH
-	if ratio > 1.0 {
-		newH = int(float64(maxW) / ratio)
-	} else {
-		newW = int(float64(maxH) * ratio)
-	}
-	if newW < 1 {
-		newW = 1
-	}
-	if newH < 1 {
-		newH = 1
-	}
-
-	resized := image.NewNRGBA(image.Rect(0, 0, newW, newH))
-	for y := 0; y < newH; y++ {
-		for x := 0; x < newW; x++ {
-			srcX := int(float64(x) * float64(w) / float64(newW))
-			srcY := int(float64(y) * float64(h) / float64(newH))
-			resized.Set(x, y, img.At(srcX, srcY))
-		}
-	}
-	return resized
 }

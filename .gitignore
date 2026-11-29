@@ -27,3 +27,5 @@ config.yaml
 result
 result-*
 /.direnv
+# Local working files
+/.scratch/

@@ -14,6 +14,9 @@ require (
 	github.com/knadh/koanf/v2 v2.4.1
 	github.com/shirou/gopsutil/v4 v4.26.10
 	github.com/spf13/cobra v1.10.2
+	github.com/srwiley/oksvg v0.0.0-20220731023508-a61f04f16b76
+	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef
+	golang.org/x/image v0.48.0
 	golang.org/x/net v0.63.0
 	google.golang.org/protobuf v1.36.12
 )
