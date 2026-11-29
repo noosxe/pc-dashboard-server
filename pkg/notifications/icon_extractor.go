@@ -1,7 +1,6 @@
 package notifications
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"image"
@@ -18,63 +17,99 @@ import (
 // IconExtractor handles tiered resolution, extraction, and encoding of notification icons.
 type IconExtractor struct {
 	logger *slog.Logger
-	cache  sync.Map // maps string (icon name / path) to string (base64 string)
+	lookup *iconLookup
+	cache  sync.Map // maps string (file path) to string (data URI)
 }
 
 // NewIconExtractor instantiates a thread-safe IconExtractor.
-func NewIconExtractor(logger *slog.Logger) *IconExtractor {
-	return &IconExtractor{
+func NewIconExtractor(logger *slog.Logger, opts ...Option) *IconExtractor {
+	e := &IconExtractor{
 		logger: logger,
+		lookup: newIconLookup(),
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
-// Extract attempts to resolve and Base64-encode the notification icon from tiered sources.
-func (e *IconExtractor) Extract(appName, iconName string, hints map[string]dbus.Variant) string {
-	// Tier 1: Intercept raw pixel image-data hints (highest priority, highly dynamic)
-	if base64Str := e.ExtractFromHints(hints); base64Str != "" {
-		return base64Str
+// Extract resolves the sender's icon to a data URI, or returns "" if there is none.
+//
+// The order is that of the notification specification (image-data, image-path,
+// app_icon, icon_data), followed by the sender's desktop entry.
+func (e *IconExtractor) Extract(appName, appIcon string, hints map[string]dbus.Variant) string {
+	if result := e.extractImageData(hints, "image-data", "image_data"); result != "" {
+		return result
 	}
 
-	// Tier 2: Check absolute paths or file URIs in iconName
-	if base64Str := e.ExtractFromPath(iconName); base64Str != "" {
-		return base64Str
-	}
-
-	// Check image-path or image_path D-Bus hints
-	for _, hintKey := range []string{"image-path", "image_path"} {
-		if val, ok := hints[hintKey]; ok {
-			if pathStr, ok := val.Value().(string); ok && pathStr != "" {
-				if base64Str := e.ExtractFromPath(pathStr); base64Str != "" {
-					return base64Str
-				}
-			}
+	for _, key := range []string{"image-path", "image_path"} {
+		if result := e.resolveReference(stringHint(hints, key)); result != "" {
+			return result
 		}
 	}
 
-	// Tier 3: Resolve themed icon names (e.g. "slack")
-	if base64Str := e.ExtractFromThemedName(appName, iconName); base64Str != "" {
-		return base64Str
+	if result := e.resolveReference(appIcon); result != "" {
+		return result
 	}
 
+	if result := e.extractImageData(hints, "icon_data"); result != "" {
+		return result
+	}
+
+	desktopEntry := stringHint(hints, "desktop-entry")
+	for _, query := range []string{desktopEntry, appName} {
+		if result := e.resolveReference(e.lookup.desktopIcon(query)); result != "" {
+			return result
+		}
+	}
+
+	// Desktop entry IDs are conventionally also icon names.
+	return e.resolveReference(strings.TrimSuffix(desktopEntry, ".desktop"))
+}
+
+func stringHint(hints map[string]dbus.Variant, key string) string {
+	if v, ok := hints[key]; ok {
+		if s, ok := v.Value().(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// resolveReference resolves an absolute path, file URI or themed icon name.
+func (e *IconExtractor) resolveReference(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	if strings.HasPrefix(ref, "file://") || filepath.IsAbs(ref) {
+		return e.ExtractFromPath(ref)
+	}
+	for _, path := range e.lookup.themed(ref) {
+		if result := e.ExtractFromPath(path); result != "" {
+			return result
+		}
+	}
 	return ""
 }
 
 // ExtractFromHints decodes raw D-Bus pixel arrays (image-data / icon_data) into Base64 PNGs.
 func (e *IconExtractor) ExtractFromHints(hints map[string]dbus.Variant) string {
-	var rawImage dbus.Variant
-	var ok bool
+	return e.extractImageData(hints, "image-data", "image_data", "icon_data")
+}
 
-	// Query standard D-Bus notification image hint keys
-	if rawImage, ok = hints["image-data"]; !ok {
-		if rawImage, ok = hints["image_data"]; !ok {
-			rawImage, ok = hints["icon_data"]
+// extractImageData decodes the first of the given hints that holds a valid image.
+func (e *IconExtractor) extractImageData(hints map[string]dbus.Variant, keys ...string) string {
+	for _, key := range keys {
+		if raw, ok := hints[key]; ok {
+			if result := e.decodeImageHint(raw); result != "" {
+				return result
+			}
 		}
 	}
+	return ""
+}
 
-	if !ok {
-		return ""
-	}
-
+func (e *IconExtractor) decodeImageHint(rawImage dbus.Variant) string {
 	// Freedesktop struct spec: (iiibiiay)
 	// [width, height, rowstride, has_alpha, bits_per_sample, channels, data]
 	val := rawImage.Value()
@@ -218,179 +253,6 @@ func (e *IconExtractor) ExtractFromPath(path string) string {
 	result := mimeType + base64Data
 	e.cache.Store(path, result)
 	return result
-}
-
-// ExtractFromThemedName maps a themed app icon name to standard system icon libraries.
-func (e *IconExtractor) ExtractFromThemedName(appName, iconName string) string {
-	if iconName == "" && appName == "" {
-		return ""
-	}
-
-	cacheKey := appName + ":" + iconName
-	if cachedVal, ok := e.cache.Load(cacheKey); ok {
-		return cachedVal.(string)
-	}
-
-	resolvedPath := ""
-
-	// 1. Try parsing application desktop entry for custom icon strings
-	if appName != "" {
-		iconFromDesktop := e.findIconInDesktop(appName)
-		if iconFromDesktop != "" {
-			if filepath.IsAbs(iconFromDesktop) {
-				resolvedPath = iconFromDesktop
-			} else {
-				resolvedPath = e.findIconInSystem(iconFromDesktop)
-			}
-		}
-	}
-
-	// 2. Fall back to searching for iconName in system icon themes directly
-	if resolvedPath == "" && iconName != "" {
-		resolvedPath = e.findIconInSystem(iconName)
-	}
-
-	if resolvedPath != "" {
-		if result := e.ExtractFromPath(resolvedPath); result != "" {
-			e.cache.Store(cacheKey, result)
-			return result
-		}
-	}
-
-	return ""
-}
-
-// findIconInDesktop searches XDG application entries to locate an icon name mapping.
-func (e *IconExtractor) findIconInDesktop(appName string) string {
-	var searchDirs []string
-	if homeDir, err := os.UserHomeDir(); err == nil {
-		searchDirs = append(searchDirs, filepath.Join(homeDir, ".local/share/applications"))
-	}
-	searchDirs = append(searchDirs, "/usr/local/share/applications", "/usr/share/applications")
-
-	appNameLower := strings.ToLower(appName)
-	for _, dir := range searchDirs {
-		for _, name := range []string{appNameLower, appName} {
-			desktopPath := filepath.Join(dir, name+".desktop")
-			if icon := e.parseIconFromDesktopFile(desktopPath); icon != "" {
-				return icon
-			}
-		}
-
-		// Failback to reading all files matching search string
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".desktop") {
-				continue
-			}
-			if strings.Contains(strings.ToLower(f.Name()), appNameLower) {
-				desktopPath := filepath.Join(dir, f.Name())
-				if icon := e.parseIconFromDesktopFile(desktopPath); icon != "" {
-					return icon
-				}
-			}
-		}
-	}
-	return ""
-}
-
-// parseIconFromDesktopFile parses a single desktop entry to read its Icon value.
-func (e *IconExtractor) parseIconFromDesktopFile(desktopPath string) string {
-	info, err := os.Stat(desktopPath)
-	if err != nil {
-		return ""
-	}
-	if info.Size() > 65536 { // 64KB Security limit
-		return ""
-	}
-
-	file, err := os.Open(desktopPath)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	inDesktopEntrySection := false
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "[Desktop Entry]" {
-			inDesktopEntrySection = true
-			continue
-		} else if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			inDesktopEntrySection = false
-			continue
-		}
-
-		if inDesktopEntrySection && strings.HasPrefix(line, "Icon=") {
-			return strings.TrimPrefix(line, "Icon=")
-		}
-	}
-	return ""
-}
-
-// findIconInSystem searches standard theme libraries (e.g. /usr/share/icons) to resolve matching assets.
-func (e *IconExtractor) findIconInSystem(icon string) string {
-	if icon == "" {
-		return ""
-	}
-
-	var searchDirs []string
-	if homeDir, err := os.UserHomeDir(); err == nil {
-		searchDirs = append(searchDirs, filepath.Join(homeDir, ".local/share/icons"))
-	}
-	searchDirs = append(searchDirs, "/usr/local/share/icons", "/usr/share/icons")
-
-	// 1. Direct search flat /usr/share/pixmaps fallback directory
-	for _, ext := range []string{".png", ".svg"} {
-		path := filepath.Join("/usr/share/pixmaps", icon+ext)
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			return path
-		}
-	}
-
-	// 2. Scan standard icon directories targeting common theme directories
-	for _, dir := range searchDirs {
-		for _, ext := range []string{".png", ".svg"} {
-			// Scan hicolor theme apps category first (very standard for desktop apps)
-			pattern := filepath.Join(dir, "hicolor", "*", "apps", icon+ext)
-			matches, err := filepath.Glob(pattern)
-			if err == nil && len(matches) > 0 {
-				return matches[0]
-			}
-		}
-
-		// Fallback shallow walk searching system themes
-		// Capped to first 300 visited files for performance security
-		var foundPath string
-		visitCount := 0
-		_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			visitCount++
-			if visitCount > 300 {
-				return filepath.SkipDir
-			}
-			if info.IsDir() {
-				return nil
-			}
-			base := filepath.Base(path)
-			if base == icon+".png" || base == icon+".svg" {
-				foundPath = path
-				return filepath.SkipDir
-			}
-			return nil
-		})
-		if foundPath != "" {
-			return foundPath
-		}
-	}
-
-	return ""
 }
 
 // resizeImage downscales NRGBA images keeping their original aspect ratio via nearest-neighbor mapping.
