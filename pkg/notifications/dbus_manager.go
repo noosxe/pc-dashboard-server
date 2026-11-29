@@ -17,6 +17,20 @@ func sanitizeHTML(s string) string {
 	return htmlTagRegexp.ReplaceAllString(s, "")
 }
 
+// forwardableHints converts the hints sent on to clients. Raw pixel data is left
+// out: it is large and the resolved icon already carries it.
+func forwardableHints(raw map[string]dbus.Variant) map[string]interface{} {
+	hints := make(map[string]interface{}, len(raw))
+	for k, v := range raw {
+		switch k {
+		case "image-data", "image_data", "icon_data":
+			continue
+		}
+		hints[k] = v.Value()
+	}
+	return hints
+}
+
 // DbusNotificationManager coordinates monitoring and publishing via native Linux D-Bus session bus.
 type DbusNotificationManager struct {
 	logger    *slog.Logger
@@ -97,10 +111,7 @@ func (m *DbusNotificationManager) Start(ctx context.Context) (<-chan Notificatio
 					"body", body,
 				)
 
-				hints := make(map[string]interface{})
-				for k, v := range hintsRaw {
-					hints[k] = v.Value()
-				}
+				hints := forwardableHints(hintsRaw)
 
 				// Asynchronously extract the app icon in a background goroutine
 				// to prevent disk/image I/O from blocking the D-Bus signal receiver loop.
@@ -119,6 +130,7 @@ func (m *DbusNotificationManager) Start(ctx context.Context) (<-chan Notificatio
 						ReplacesID:    replacesId,
 						AppIcon:       appIcon,
 						AppIconBase64: base64Icon,
+						AppIconMime:   IconMime(base64Icon),
 						Summary:       summary,
 						Body:          body,
 						Actions:       actions,

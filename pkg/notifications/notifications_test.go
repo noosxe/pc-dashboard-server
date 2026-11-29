@@ -2,11 +2,14 @@ package notifications
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 func TestSanitizeHTML(t *testing.T) {
@@ -86,5 +89,40 @@ func TestMockNotificationManager_Start(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timeout waiting for initial mock event")
+	}
+}
+
+func TestForwardableHints_DropsPixelData(t *testing.T) {
+	raw := map[string]dbus.Variant{
+		"image-data": dbus.MakeVariant([]byte{1}),
+		"image_data": dbus.MakeVariant([]byte{1}),
+		"icon_data":  dbus.MakeVariant([]byte{1}),
+		"image-path": dbus.MakeVariant("firefox"),
+		"urgency":    dbus.MakeVariant(byte(1)),
+	}
+	got := forwardableHints(raw)
+	if len(got) != 2 || got["image-path"] != "firefox" || got["urgency"] != byte(1) {
+		t.Errorf("forwarded hints = %v", got)
+	}
+}
+
+func TestIconMime(t *testing.T) {
+	for uri, want := range map[string]string{
+		"data:image/png;base64,AAAA":  "image/png",
+		"data:image/jpeg;base64,AAAA": "image/jpeg",
+		"https://example.com/a.png":   "",
+		"":                            "",
+	} {
+		if got := IconMime(uri); got != want {
+			t.Errorf("IconMime(%q) = %q, want %q", uri, got, want)
+		}
+	}
+
+	payload, err := json.Marshal(NotificationEvent{AppIconMime: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"app_icon_mime":"image/png"`) {
+		t.Errorf("payload lacks the media type: %s", payload)
 	}
 }
