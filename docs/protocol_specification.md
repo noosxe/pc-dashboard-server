@@ -431,11 +431,12 @@ This is an event-driven payload pushed asynchronously by the daemon whenever a d
         "app_name": { "type": "string" },
         "replaces_id": { "type": "integer", "minimum": 0 },
         "app_icon": { "type": "string" },
-        "app_icon_base64": { "type": "string", "description": "Optional Base64-encoded PNG or SVG image URI resolved from raw hints, file paths, or themes" },
+        "app_icon_base64": { "type": "string", "description": "Optional Base64-encoded PNG or JPEG data URI resolved from raw hints, file paths, themes, or the desktop entry" },
+        "app_icon_mime": { "type": "string", "description": "Media type of app_icon_base64, e.g. image/png; absent when there is no icon" },
         "summary": { "type": "string" },
         "body": { "type": "string" },
         "actions": { "type": "array", "items": { "type": "string" }, "description": "Interleaved action key/label pairs" },
-        "hints": { "type": "object" },
+        "hints": { "type": "object", "description": "The sender's hints, without the image-data, image_data and icon_data pixel arrays" },
         "expire_timeout": { "type": "integer" }
       }
     }
@@ -454,6 +455,7 @@ This is an event-driven payload pushed asynchronously by the daemon whenever a d
     "replaces_id": 0,
     "app_icon": "slack",
     "app_icon_base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw...",
+    "app_icon_mime": "image/png",
     "summary": "New message from Alice",
     "body": "Hey, are you free for a call?",
     "actions": ["default", "Activate", "dismiss", "Dismiss"],
@@ -472,10 +474,19 @@ To maximize visual fidelity on the companion app screen, the daemon resolves not
    The Android app is pre-packaged with high-resolution vector and raster assets for the top 50 popular desktop applications (e.g. Slack, Discord, Spotify). If `app_icon` matches a known local asset identifier, the client renders the local high-fidelity resource directly to save bandwidth.
 
 2. **Host Daemon Base64 Serialization (Tier 2 Fallback)**:
-   If the icon is dynamic (e.g., chat avatar) or the application is not in the client-side library, the daemon attempts to populate `app_icon_base64` using the following tiered sequence:
-   * **Step A: Capture raw image hints**: Check `image-data` (or deprecated `icon_data`) D-Bus notification hints containing signature `(iiibiiay)`. The daemon extracts the raw pixel buffer, compresses it into a high-performance PNG, Base64-encodes it, and prefixes with `data:image/png;base64,`.
-   * **Step B: Resolve absolute file paths**: If `app_icon` or `image-path` contains a valid, readable local system path (e.g. `/tmp/avatar.png`), the daemon reads and Base64-encodes the image.
-   * **Step C: Resolve themed icon names**: If `app_icon` is a themed name (e.g., `"gimp"`), the daemon scans standard XDG applications paths for `.desktop` matches, extracts the `Icon=` string, and searches standard icon directories (e.g., `/usr/share/icons/hicolor/`) for `.png` or `.svg` targets. SVGs are sent raw with the `data:image/svg+xml;base64,` prefix.
+   If the icon is dynamic (e.g., chat avatar) or the application is not in the client-side library, the daemon attempts to populate `app_icon_base64`. The first source that yields a usable image wins:
+   1. The `image-data` / `image_data` hint (`(iiibiiay)` raw pixels, 8-bit RGB or RGBA).
+   2. The `image-path` / `image_path` hint.
+   3. The `app_icon` argument.
+   4. The deprecated `icon_data` hint.
+   5. The `Icon=` of the sender's desktop entry, found by the `desktop-entry` hint and then by `app_name`. Each is matched against the entry's file name, `StartupWMClass`, then `Name=`, ignoring case.
+   6. The `desktop-entry` hint used as an icon name.
+
+   Steps 2, 3 and 5 accept an absolute path, a `file://` URI, or a themed icon name.
+
+   **Search locations** come from `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (`applications/`, `icons/`, `pixmaps/`), plus `$HOME/.icons`. Themed names are looked up in the theme named by `gtk-icon-theme-name` in `$XDG_CONFIG_HOME/gtk-3.0/settings.ini`, then the themes it inherits, then `hicolor`, then unthemed `pixmaps`, preferring sizes of about 96–128 px. Lookups are cached for five minutes.
+
+   **Output** is always PNG or JPEG. PNG and JPEG files up to 150 KB and 256×256 are forwarded unchanged; everything else, including SVG, is converted to a PNG of at most 96×96. Inputs over 10 MB (2 MB for SVG) or 4096 px per side are ignored.
 
 ---
 
