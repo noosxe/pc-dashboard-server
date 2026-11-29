@@ -97,11 +97,12 @@ func TestForwardableHints_DropsPixelData(t *testing.T) {
 		"image-data": dbus.MakeVariant([]byte{1}),
 		"image_data": dbus.MakeVariant([]byte{1}),
 		"icon_data":  dbus.MakeVariant([]byte{1}),
-		"image-path": dbus.MakeVariant("firefox"),
+		"image-path": dbus.MakeVariant("/home/someone/shot.png"),
+		"image_path": dbus.MakeVariant("firefox"),
 		"urgency":    dbus.MakeVariant(byte(1)),
 	}
 	got := forwardableHints(raw)
-	if len(got) != 2 || got["image-path"] != "firefox" || got["urgency"] != byte(1) {
+	if len(got) != 1 || got["urgency"] != byte(1) {
 		t.Errorf("forwarded hints = %v", got)
 	}
 }

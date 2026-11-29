@@ -436,7 +436,7 @@ This is an event-driven payload pushed asynchronously by the daemon whenever a d
         "summary": { "type": "string" },
         "body": { "type": "string" },
         "actions": { "type": "array", "items": { "type": "string" }, "description": "Interleaved action key/label pairs" },
-        "hints": { "type": "object", "description": "The sender's hints, without the image-data, image_data and icon_data pixel arrays" },
+        "hints": { "type": "object", "description": "The sender's hints, without image-data, image_data, icon_data, image-path and image_path" },
         "expire_timeout": { "type": "integer" }
       }
     }
@@ -484,9 +484,13 @@ To maximize visual fidelity on the companion app screen, the daemon resolves not
 
    Steps 2, 3 and 5 accept an absolute path, a `file://` URI, or a themed icon name.
 
-   **Search locations** come from `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (`applications/`, `icons/`, `pixmaps/`), plus `$HOME/.icons`. Themed names are looked up in the theme named by `gtk-icon-theme-name` in `$XDG_CONFIG_HOME/gtk-3.0/settings.ini`, then the themes it inherits, then `hicolor`, then unthemed `pixmaps`, preferring sizes of about 96–128 px. Lookups are cached for five minutes.
+   **Search locations** come from `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` (`applications/`, `icons/`, `pixmaps/`), plus `$HOME/.icons`. Themed names are looked up in the theme named by `gtk-icon-theme-name` in `$XDG_CONFIG_HOME/gtk-3.0/settings.ini`, then the themes it inherits, then `hicolor`, then unthemed `pixmaps`, preferring sizes of about 96–128 px. Lookups are cached for five minutes, the theme setting for 30 seconds.
 
-   **Output** is always PNG or JPEG. PNG and JPEG files up to 150 KB and 256×256 are forwarded unchanged; everything else, including SVG, is converted to a PNG of at most 96×96. Inputs over 10 MB (2 MB for SVG) or 4096 px per side are ignored.
+   **Output** is always PNG or JPEG. PNG and JPEG files up to 150 KB and 256×256 are forwarded unchanged; everything else, including SVG, is converted to a PNG of at most 96×96. Inputs over 10 MB (2 MB for SVG), over 4096 px per side or over 4096×2160 pixels in total are ignored. At most six files are tried per icon name, and four notifications are processed at once.
+
+   **Isolation.** SVG is rendered by a child process (the hidden `internal render-svg` subcommand of the daemon's binary) with a two second timeout and limited stack, memory and output, so a hostile document only loses its own icon.
+
+   **Trust boundary.** The sender chooses `image-path` and `app_icon`, and any image file the daemon's user can read is forwarded to the client if one names it. Senders need access to that user's session bus.
 
 ---
 

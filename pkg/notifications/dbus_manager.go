@@ -17,13 +17,14 @@ func sanitizeHTML(s string) string {
 	return htmlTagRegexp.ReplaceAllString(s, "")
 }
 
-// forwardableHints converts the hints sent on to clients. Raw pixel data is left
-// out: it is large and the resolved icon already carries it.
+// forwardableHints converts the hints sent on to clients. The image hints are
+// left out: raw pixel data is large, image-path names a local file, and the
+// resolved icon already carries both.
 func forwardableHints(raw map[string]dbus.Variant) map[string]interface{} {
 	hints := make(map[string]interface{}, len(raw))
 	for k, v := range raw {
 		switch k {
-		case "image-data", "image_data", "icon_data":
+		case "image-data", "image_data", "icon_data", "image-path", "image_path":
 			continue
 		}
 		hints[k] = v.Value()
