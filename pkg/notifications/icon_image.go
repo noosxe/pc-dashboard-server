@@ -119,11 +119,11 @@ func loadIcon(path string, size int64) (string, error) {
 	}
 
 	if isSVG(path, data) {
-		img, err := rasterizeSVG(data)
+		rendered, err := renderSVG(data)
 		if err != nil {
 			return "", err
 		}
-		return encodePNG(img)
+		return dataURI("image/png", rendered), nil
 	}
 
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
