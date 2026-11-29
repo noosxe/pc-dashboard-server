@@ -106,7 +106,13 @@ func (e *IconExtractor) ExtractFromHints(hints map[string]dbus.Variant) string {
 		return ""
 	}
 
-	if len(data) < height*rowstride {
+	// Only 8-bit RGB and RGBA are supported.
+	if (channels != 3 && channels != 4) || rowstride < width*int(channels) {
+		return ""
+	}
+
+	// GdkPixbuf does not pad the last row, so it is only width*channels long.
+	if len(data) < (height-1)*rowstride+width*int(channels) {
 		return ""
 	}
 

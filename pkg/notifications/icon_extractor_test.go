@@ -229,3 +229,20 @@ func TestIconExtractor_ResizeImage(t *testing.T) {
 			bounds.Dx(), bounds.Dy())
 	}
 }
+
+// GdkPixbuf leaves the last row unpadded.
+func TestIconExtractor_UnpaddedLastRow(t *testing.T) {
+	extractor := NewIconExtractor(testLogger())
+	hint := func(n int) map[string]dbus.Variant {
+		return map[string]dbus.Variant{"image-data": dbus.MakeVariant([]interface{}{
+			int32(3), int32(3), int32(12), false, int32(8), int32(3), make([]byte, n),
+		})}
+	}
+
+	if extractor.ExtractFromHints(hint(33)) == "" {
+		t.Error("expected 3x3 RGB with rowstride 12 and 33 bytes to decode")
+	}
+	if extractor.ExtractFromHints(hint(32)) != "" {
+		t.Error("expected truncated pixel data to be rejected")
+	}
+}
