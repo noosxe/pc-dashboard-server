@@ -76,6 +76,9 @@ func stringHint(hints map[string]dbus.Variant, key string) string {
 	return ""
 }
 
+// maxCandidates bounds the files tried for one icon name.
+const maxCandidates = 6
+
 // resolveReference resolves an absolute path, file URI or themed icon name.
 func (e *IconExtractor) resolveReference(ref string) string {
 	if ref == "" {
@@ -84,7 +87,8 @@ func (e *IconExtractor) resolveReference(ref string) string {
 	if strings.HasPrefix(ref, "file://") || filepath.IsAbs(ref) {
 		return e.ExtractFromPath(ref)
 	}
-	for _, path := range e.lookup.themed(ref) {
+	paths := e.lookup.themed(ref)
+	for _, path := range paths[:min(len(paths), maxCandidates)] {
 		if result := e.ExtractFromPath(path); result != "" {
 			return result
 		}
@@ -135,7 +139,7 @@ func (e *IconExtractor) decodeImageHint(rawImage dbus.Variant) string {
 	rowstride := int(rs)
 
 	// Security Constraint: Reject massive canvases to avoid memory spikes/exhaustion
-	if width <= 0 || height <= 0 || width > maxInputSide || height > maxInputSide || bits != 8 {
+	if !validDimensions(width, height) || bits != 8 {
 		e.logger.Warn("Skipping dynamic notification image hint due to validation failure",
 			"width", width, "height", height, "bits", bits)
 		return ""

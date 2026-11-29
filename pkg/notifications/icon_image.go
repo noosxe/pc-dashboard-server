@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/gif"  // register decoder
 	_ "image/jpeg" // register decoder
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -32,6 +34,8 @@ const (
 	maxInputBytes = 10 << 20
 	maxInputSide  = 4096
 	maxSVGBytes   = 2 << 20
+	// Bounds the memory one decode takes while still admitting a 4K screenshot.
+	maxInputPixels = 4096 * 2160
 
 	maxFileCacheSize = 128
 )
@@ -66,6 +70,27 @@ func localPath(ref string) string {
 	return ref
 }
 
+// validDimensions reports whether an image of this size may be decoded.
+func validDimensions(width, height int) bool {
+	return width > 0 && height > 0 && width <= maxInputSide && height <= maxInputSide &&
+		width*height <= maxInputPixels
+}
+
+// openRegular opens a regular file. Checking the opened descriptor, without
+// blocking in open, means a path swapped for a FIFO cannot stall the caller.
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, nil, errors.New("not a regular file")
+	}
+	return file, info, nil
+}
+
 // ExtractFromPath loads an absolute path or file URI as a data URI.
 func (e *IconExtractor) ExtractFromPath(ref string) string {
 	path := localPath(ref)
@@ -74,10 +99,11 @@ func (e *IconExtractor) ExtractFromPath(ref string) string {
 	}
 
 	// Anything but a regular file could block the read or never end.
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	file, info, err := openRegular(path)
+	if err != nil {
 		return ""
 	}
+	defer file.Close()
 
 	e.files.mu.Lock()
 	cached, ok := e.files.entries[path]
@@ -86,7 +112,7 @@ func (e *IconExtractor) ExtractFromPath(ref string) string {
 		return cached.result
 	}
 
-	result, err := loadIcon(path, info.Size())
+	result, err := loadIcon(path, file, info.Size())
 	if err != nil {
 		e.logger.Warn("Skipping unusable notification icon file", "path", path, "size", info.Size(), "error", err)
 	}
@@ -100,15 +126,16 @@ func (e *IconExtractor) ExtractFromPath(ref string) string {
 	return result
 }
 
-func loadIcon(path string, size int64) (string, error) {
+func loadIcon(path string, file io.Reader, size int64) (result string, err error) {
 	if size > maxInputBytes {
 		return "", errors.New("file exceeds the input size limit")
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
+	// A decoder fed a hostile file must not take the daemon down.
+	defer func() {
+		if r := recover(); r != nil {
+			result, err = "", fmt.Errorf("image decoder failed: %v", r)
+		}
+	}()
 
 	data, err := io.ReadAll(io.LimitReader(file, maxInputBytes+1))
 	if err != nil {
@@ -130,7 +157,7 @@ func loadIcon(path string, size int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if config.Width <= 0 || config.Height <= 0 || config.Width > maxInputSide || config.Height > maxInputSide {
+	if !validDimensions(config.Width, config.Height) {
 		return "", errors.New("image dimensions out of range")
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
