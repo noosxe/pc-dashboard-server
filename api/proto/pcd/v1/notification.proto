@@ -17,6 +17,7 @@ message NotificationEvent {
   repeated string actions = 8;
   google.protobuf.Struct hints = 9;
   int32 expire_timeout = 10;
+  string app_icon_mime = 11; // Media type of app_icon_raw, e.g. "image/png"
 }
 
 message NotificationRequest {

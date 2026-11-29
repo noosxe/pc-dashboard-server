@@ -34,6 +34,7 @@ type NotificationEvent struct {
 	Actions       []string               `protobuf:"bytes,8,rep,name=actions,proto3" json:"actions,omitempty"`
 	Hints         *structpb.Struct       `protobuf:"bytes,9,opt,name=hints,proto3" json:"hints,omitempty"`
 	ExpireTimeout int32                  `protobuf:"varint,10,opt,name=expire_timeout,json=expireTimeout,proto3" json:"expire_timeout,omitempty"`
+	AppIconMime   string                 `protobuf:"bytes,11,opt,name=app_icon_mime,json=appIconMime,proto3" json:"app_icon_mime,omitempty"` // Media type of app_icon_raw, e.g. "image/png"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -136,6 +137,13 @@ func (x *NotificationEvent) GetExpireTimeout() int32 {
 		return x.ExpireTimeout
 	}
 	return 0
+}
+
+func (x *NotificationEvent) GetAppIconMime() string {
+	if x != nil {
+		return x.AppIconMime
+	}
+	return ""
 }
 
 type NotificationRequest struct {
@@ -602,7 +610,7 @@ var File_pcd_v1_notification_proto protoreflect.FileDescriptor
 
 const file_pcd_v1_notification_proto_rawDesc = "" +
 	"\n" +
-	"\x19pcd/v1/notification.proto\x12\x06pcd.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xba\x02\n" +
+	"\x19pcd/v1/notification.proto\x12\x06pcd.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xde\x02\n" +
 	"\x11NotificationEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x19\n" +
 	"\bapp_name\x18\x02 \x01(\tR\aappName\x12\x1f\n" +
@@ -616,7 +624,8 @@ const file_pcd_v1_notification_proto_rawDesc = "" +
 	"\aactions\x18\b \x03(\tR\aactions\x12-\n" +
 	"\x05hints\x18\t \x01(\v2\x17.google.protobuf.StructR\x05hints\x12%\n" +
 	"\x0eexpire_timeout\x18\n" +
-	" \x01(\x05R\rexpireTimeout\"\x8a\x02\n" +
+	" \x01(\x05R\rexpireTimeout\x12\"\n" +
+	"\rapp_icon_mime\x18\v \x01(\tR\vappIconMime\"\x8a\x02\n" +
 	"\x13NotificationRequest\x12\x19\n" +
 	"\bapp_name\x18\x01 \x01(\tR\aappName\x12\x1f\n" +
 	"\vreplaces_id\x18\x02 \x01(\rR\n" +

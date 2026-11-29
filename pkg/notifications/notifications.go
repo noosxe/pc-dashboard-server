@@ -1,6 +1,9 @@
 package notifications
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // NotificationEvent represents a notification intercepted on the D-Bus bus.
 type NotificationEvent struct {
@@ -8,11 +11,22 @@ type NotificationEvent struct {
 	ReplacesID    uint32                 `json:"replaces_id"`
 	AppIcon       string                 `json:"app_icon"`
 	AppIconBase64 string                 `json:"app_icon_base64,omitempty"`
+	AppIconMime   string                 `json:"app_icon_mime,omitempty"`
 	Summary       string                 `json:"summary"`
 	Body          string                 `json:"body"`
 	Actions       []string               `json:"actions"`
 	Hints         map[string]interface{} `json:"hints"`
 	ExpireTimeout int32                  `json:"expire_timeout"`
+}
+
+// IconMime returns the media type of a base64 data URI, or "" for anything else.
+func IconMime(dataURI string) string {
+	header, _, ok := strings.Cut(dataURI, ";base64,")
+	mime, isData := strings.CutPrefix(header, "data:")
+	if !ok || !isData {
+		return ""
+	}
+	return mime
 }
 
 // NotificationRequest represents a client request to trigger a host notification via D-Bus.

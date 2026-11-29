@@ -554,8 +554,13 @@ func mapTelemetryPayload(sys metrics.SystemMetrics) *pcdv1.TelemetryPayload {
 func mapNotificationEvent(ev notifications.NotificationEvent) *pcdv1.NotificationEvent {
 	rawIcon, url := decodeBase64Image(ev.AppIconBase64)
 	icon := ev.AppIcon
-	if url == "" && icon == "" {
+	if len(rawIcon) == 0 && url == "" && icon == "" {
 		icon = "dialog-information"
+	}
+
+	var mime string
+	if len(rawIcon) > 0 {
+		mime = notifications.IconMime(ev.AppIconBase64)
 	}
 
 	var hintsStruct *structpb.Struct
@@ -572,6 +577,7 @@ func mapNotificationEvent(ev notifications.NotificationEvent) *pcdv1.Notificatio
 		ReplacesId:    ev.ReplacesID,
 		AppIcon:       icon,
 		AppIconRaw:    rawIcon,
+		AppIconMime:   mime,
 		Summary:       ev.Summary,
 		Body:          ev.Body,
 		Actions:       ev.Actions,
