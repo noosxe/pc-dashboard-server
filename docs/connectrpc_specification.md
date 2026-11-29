@@ -71,7 +71,7 @@ Handles streaming intercepted desktop notifications, triggering custom notificat
     *   `DismissNotification(DismissNotificationRequest) returns (DismissNotificationResponse)`
 
 #### Image Binary Optimization
-Unlike the WebSocket JSON payload which encodes notification avatars into base64, the ConnectRPC notification payload utilizes a raw `bytes app_icon_raw = 5` field. This eliminates Base64 processing overhead and reduces payload size by ~33%.
+Unlike the WebSocket JSON payload which encodes notification avatars into base64, the ConnectRPC notification payload utilizes a raw `bytes app_icon_raw = 5` field. This eliminates Base64 processing overhead and reduces payload size by ~33%. `string app_icon_mime = 11` names the media type of those bytes (`image/png` or `image/jpeg`). `app_icon` is the sender's value and is defaulted to `dialog-information` only when it is empty and there are no icon bytes.
 
 ---
 
