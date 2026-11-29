@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,7 +20,9 @@ const (
 	targetIconSize   = 96
 
 	lookupCacheTTL     = 5 * time.Minute
+	settingsCacheTTL   = 30 * time.Second
 	maxLookupCacheSize = 512
+	maxThemeCacheSize  = 64
 
 	maxThemeChain          = 16
 	maxCandidatesPerSource = 3
@@ -28,27 +30,22 @@ const (
 	maxIniFileSize         = 4 << 20
 )
 
-// iconLookup holds the search locations and the caches built from them.
+// iconLookup holds the search locations and the caches built from them. No lock
+// is held while reading the disk; concurrent callers share work through the
+// flight groups.
 type iconLookup struct {
 	dataDirs      []string // XDG data directories, highest priority first
 	userIconDir   string   // legacy $HOME/.icons
 	configHome    string
 	fallbackTheme string
 
-	mu       sync.Mutex
-	names    map[string]cachedNames // theme + name -> candidate files, possibly none
-	themes   map[string]cachedTheme
-	desktops *desktopIndex
-}
-
-type cachedNames struct {
-	paths   []string
-	expires time.Time
-}
-
-type cachedTheme struct {
-	theme   *iconTheme
-	expires time.Time
+	names      *cache[[]string] // theme + name -> candidate files, possibly none
+	themes     *cache[*iconTheme]
+	settings   *cache[string] // the configured theme
+	desktops   atomic.Pointer[desktopIndex]
+	nameCalls  flightGroup[[]string]
+	themeCalls flightGroup[*iconTheme]
+	indexCalls flightGroup[*desktopIndex]
 }
 
 // Option customizes an IconExtractor.
@@ -105,8 +102,9 @@ func newIconLookup() *iconLookup {
 		dataDirs:    dirs,
 		userIconDir: underHome(".icons"),
 		configHome:  envDir("XDG_CONFIG_HOME", underHome(".config")),
-		names:       make(map[string]cachedNames),
-		themes:      make(map[string]cachedTheme),
+		names:       newCache[[]string](maxLookupCacheSize, lookupCacheTTL),
+		themes:      newCache[*iconTheme](maxThemeCacheSize, lookupCacheTTL),
+		settings:    newCache[string](1, settingsCacheTTL),
 	}
 }
 
@@ -128,6 +126,15 @@ func (l *iconLookup) iconBaseDirs() []string {
 
 // currentTheme returns the user's configured icon theme.
 func (l *iconLookup) currentTheme() string {
+	if theme, ok := l.settings.get(""); ok {
+		return theme
+	}
+	theme := l.readTheme()
+	l.settings.put("", theme)
+	return theme
+}
+
+func (l *iconLookup) readTheme() string {
 	if l.configHome != "" {
 		settings := parseIni(filepath.Join(l.configHome, "gtk-3.0", "settings.ini"), maxIniFileSize)
 		if name := strings.Trim(settings["Settings"]["gtk-icon-theme-name"], `"'`); safeName(name) {
@@ -156,18 +163,26 @@ func (l *iconLookup) themed(name string) []string {
 		return nil
 	}
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	theme := l.currentTheme()
 	key := theme + "\x00" + name
-	if c, ok := l.names[key]; ok && time.Now().Before(c.expires) {
-		return c.paths
+	if paths, ok := l.names.get(key); ok {
+		return paths
 	}
+	return l.nameCalls.do(key, func() []string {
+		if paths, ok := l.names.get(key); ok {
+			return paths
+		}
+		paths := l.search(theme, name)
+		l.names.put(key, paths)
+		return paths
+	})
+}
 
+// search looks a name up on disk.
+func (l *iconLookup) search(theme, name string) []string {
 	var paths []string
 	for _, t := range l.themeChain(theme) {
-		paths = append(paths, l.findInTheme(t, name)...)
+		paths = append(paths, findInTheme(t, name)...)
 	}
 
 	// Unthemed icons.
@@ -179,14 +194,7 @@ func (l *iconLookup) themed(name string) []string {
 			}
 		}
 	}
-	paths = append(paths, flat[:min(len(flat), maxCandidatesPerSource)]...)
-
-	// Sender-controlled names must not grow the cache without bound.
-	if len(l.names) >= maxLookupCacheSize {
-		clear(l.names)
-	}
-	l.names[key] = cachedNames{paths: paths, expires: time.Now().Add(lookupCacheTTL)}
-	return paths
+	return append(paths, flat[:min(len(flat), maxCandidatesPerSource)]...)
 }
 
 func isRegularFile(path string) bool {
@@ -196,9 +204,8 @@ func isRegularFile(path string) bool {
 
 // iconTheme is a theme's layout as described by its index.theme.
 type iconTheme struct {
-	roots    []string // every <base>/<theme> that exists
 	inherits []string
-	dirs     []themeDir
+	dirs     []themeDir // only the directories that exist
 }
 
 type themeDir struct {
@@ -217,7 +224,7 @@ func (l *iconLookup) themeChain(name string) []*iconTheme {
 			return
 		}
 		seen[n] = true
-		t := l.loadTheme(n)
+		t := l.theme(n)
 		chain = append(chain, t)
 		for _, parent := range t.inherits {
 			visit(parent)
@@ -225,22 +232,33 @@ func (l *iconLookup) themeChain(name string) []*iconTheme {
 	}
 	visit(name)
 
-	return append(chain, l.loadTheme(defaultIconTheme))
+	return append(chain, l.theme(defaultIconTheme))
+}
+
+func (l *iconLookup) theme(name string) *iconTheme {
+	if t, ok := l.themes.get(name); ok {
+		return t
+	}
+	return l.themeCalls.do(name, func() *iconTheme {
+		if t, ok := l.themes.get(name); ok {
+			return t
+		}
+		t := l.loadTheme(name)
+		l.themes.put(name, t)
+		return t
+	})
 }
 
 func (l *iconLookup) loadTheme(name string) *iconTheme {
-	if c, ok := l.themes[name]; ok && time.Now().Before(c.expires) {
-		return c.theme
-	}
-
 	theme := &iconTheme{}
+	var roots []string
 	var index map[string]map[string]string
 	for _, base := range l.iconBaseDirs() {
 		root := filepath.Join(base, name)
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		if !isDir(root) {
 			continue
 		}
-		theme.roots = append(theme.roots, root)
+		roots = append(roots, root)
 		// The first index.theme describes the directories of every root.
 		if index == nil {
 			if sections := parseIni(filepath.Join(root, "index.theme"), maxIniFileSize); sections["Icon Theme"] != nil {
@@ -249,20 +267,34 @@ func (l *iconLookup) loadTheme(name string) *iconTheme {
 		}
 	}
 
+	var declared []themeDir // relative to the roots
 	if index != nil {
 		header := index["Icon Theme"]
 		theme.inherits = splitList(header["Inherits"])
 		for _, dir := range append(splitList(header["Directories"]), splitList(header["ScaledDirectories"])...) {
 			if section := index[dir]; section != nil && filepath.IsLocal(dir) {
-				theme.dirs = append(theme.dirs, themeDir{path: dir, size: nominalSize(section)})
+				declared = append(declared, themeDir{path: dir, size: nominalSize(section)})
 			}
 		}
 	} else {
-		theme.dirs = scanThemeDirs(theme.roots)
+		declared = scanThemeDirs(roots)
 	}
 
-	l.themes[name] = cachedTheme{theme: theme, expires: time.Now().Add(lookupCacheTTL)}
+	// Themes declare far more directories than are installed, so checking once
+	// here saves looking for every name in all of them.
+	for _, dir := range declared {
+		for _, root := range roots {
+			if path := filepath.Join(root, dir.path); isDir(path) {
+				theme.dirs = append(theme.dirs, themeDir{path: path, size: dir.size})
+			}
+		}
+	}
 	return theme
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // nominalSize is the pixel size a theme directory offers, as close to the target
@@ -344,19 +376,17 @@ func iconRank(svg bool, size int) int {
 	return tier*10000 + min(distance, 9999)
 }
 
-func (l *iconLookup) findInTheme(theme *iconTheme, name string) []string {
+func findInTheme(theme *iconTheme, name string) []string {
 	type candidate struct {
 		path string
 		rank int
 	}
 	var found []candidate
 	for _, dir := range theme.dirs {
-		for _, root := range theme.roots {
-			for _, ext := range []string{".png", ".svg"} {
-				path := filepath.Join(root, dir.path, name+ext)
-				if isRegularFile(path) {
-					found = append(found, candidate{path, iconRank(ext == ".svg", dir.size)})
-				}
+		for _, ext := range []string{".png", ".svg"} {
+			path := filepath.Join(dir.path, name+ext)
+			if isRegularFile(path) {
+				found = append(found, candidate{path, iconRank(ext == ".svg", dir.size)})
 			}
 		}
 	}
@@ -375,6 +405,27 @@ type desktopIndex struct {
 	expires                            time.Time
 }
 
+// desktopIndex returns the current index, rebuilding it when it has expired.
+func (l *iconLookup) desktopIndex() *desktopIndex {
+	fresh := func() *desktopIndex {
+		if index := l.desktops.Load(); index != nil && time.Now().Before(index.expires) {
+			return index
+		}
+		return nil
+	}
+	if index := fresh(); index != nil {
+		return index
+	}
+	return l.indexCalls.do("", func() *desktopIndex {
+		if index := fresh(); index != nil {
+			return index
+		}
+		index := buildDesktopIndex(l.subDirs("applications"))
+		l.desktops.Store(index)
+		return index
+	})
+}
+
 // desktopIcon returns the Icon= value for a desktop entry ID or application
 // name, matching the file name, then StartupWMClass, then Name.
 func (l *iconLookup) desktopIcon(query string) string {
@@ -382,18 +433,13 @@ func (l *iconLookup) desktopIcon(query string) string {
 		return ""
 	}
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.desktops == nil || time.Now().After(l.desktops.expires) {
-		l.desktops = buildDesktopIndex(l.subDirs("applications"))
-	}
+	index := l.desktopIndex()
 	for _, q := range idForms(query) {
-		if icon := l.desktops.byID[q]; icon != "" {
+		if icon := index.byID[q]; icon != "" {
 			return icon
 		}
 		lower := strings.ToLower(q)
-		for _, m := range []map[string]string{l.desktops.byLowerID, l.desktops.byWMClass, l.desktops.byName} {
+		for _, m := range []map[string]string{index.byLowerID, index.byWMClass, index.byName} {
 			if icon := m[lower]; icon != "" {
 				return icon
 			}

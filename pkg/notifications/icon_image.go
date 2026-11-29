@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -40,13 +39,8 @@ const (
 	maxFileCacheSize = 128
 )
 
-// fileCache remembers the result for a file, including failures, for as long as
+// cachedFile remembers the result for a file, including failures, for as long as
 // the file is unchanged.
-type fileCache struct {
-	mu      sync.Mutex
-	entries map[string]cachedFile
-}
-
 type cachedFile struct {
 	modTime time.Time
 	size    int64
@@ -105,10 +99,7 @@ func (e *IconExtractor) ExtractFromPath(ref string) string {
 	}
 	defer file.Close()
 
-	e.files.mu.Lock()
-	cached, ok := e.files.entries[path]
-	e.files.mu.Unlock()
-	if ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
+	if cached, ok := e.files.get(path); ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
 		return cached.result
 	}
 
@@ -117,12 +108,7 @@ func (e *IconExtractor) ExtractFromPath(ref string) string {
 		e.logger.Warn("Skipping unusable notification icon file", "path", path, "size", info.Size(), "error", err)
 	}
 
-	e.files.mu.Lock()
-	defer e.files.mu.Unlock()
-	if e.files.entries == nil || len(e.files.entries) >= maxFileCacheSize {
-		e.files.entries = make(map[string]cachedFile)
-	}
-	e.files.entries[path] = cachedFile{modTime: info.ModTime(), size: info.Size(), result: result}
+	e.files.put(path, cachedFile{modTime: info.ModTime(), size: info.Size(), result: result})
 	return result
 }
 

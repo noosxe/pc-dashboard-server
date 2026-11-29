@@ -13,7 +13,7 @@ import (
 type IconExtractor struct {
 	logger *slog.Logger
 	lookup *iconLookup
-	files  fileCache
+	files  *cache[cachedFile]
 }
 
 // NewIconExtractor instantiates a thread-safe IconExtractor.
@@ -21,6 +21,7 @@ func NewIconExtractor(logger *slog.Logger, opts ...Option) *IconExtractor {
 	e := &IconExtractor{
 		logger: logger,
 		lookup: newIconLookup(),
+		files:  newCache[cachedFile](maxFileCacheSize, 0),
 	}
 	for _, opt := range opts {
 		opt(e)
