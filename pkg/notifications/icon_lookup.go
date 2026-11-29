@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -468,18 +469,17 @@ func buildDesktopIndex(dirs []string) *desktopIndex {
 func parseIni(path string, maxSize int64) map[string]map[string]string {
 	sections := make(map[string]map[string]string)
 
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSize {
-		return sections
-	}
-	file, err := os.Open(path)
+	file, info, err := openRegular(path)
 	if err != nil {
 		return sections
 	}
 	defer file.Close()
+	if info.Size() > maxSize {
+		return sections
+	}
 
 	var section map[string]string
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(io.LimitReader(file, maxSize))
 	scanner.Buffer(nil, 1<<20) // index.theme directory lists are long lines
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

@@ -37,6 +37,22 @@ type DbusNotificationManager struct {
 	sendConn  *dbus.Conn
 	mu        sync.Mutex
 	extractor *IconExtractor
+	slots     chan struct{} // bounds concurrent icon extractions
+}
+
+// maxConcurrentExtractions limits the CPU and memory icons can take at once.
+const maxConcurrentExtractions = 4
+
+// extractIcon resolves an icon once a slot is free. It returns false if the
+// context ends first.
+func (m *DbusNotificationManager) extractIcon(ctx context.Context, appName, appIcon string, hints map[string]dbus.Variant) (string, bool) {
+	select {
+	case m.slots <- struct{}{}:
+	case <-ctx.Done():
+		return "", false
+	}
+	defer func() { <-m.slots }()
+	return m.extractor.Extract(appName, appIcon, hints), true
 }
 
 // NewDbusNotificationManager instantiates the production manager, connecting to the D-Bus session.
@@ -50,6 +66,7 @@ func NewDbusNotificationManager(logger *slog.Logger) (*DbusNotificationManager, 
 		logger:    logger,
 		sendConn:  sendConn,
 		extractor: NewIconExtractor(logger),
+		slots:     make(chan struct{}, maxConcurrentExtractions),
 	}, nil
 }
 
@@ -75,7 +92,10 @@ func (m *DbusNotificationManager) Start(ctx context.Context) (<-chan Notificatio
 	m.logger.Info("D-Bus notification monitoring successfully initialized")
 
 	go func() {
+		// Senders still at work must finish before out is closed.
+		var senders sync.WaitGroup
 		defer close(out)
+		defer senders.Wait()
 		defer monitorConn.Close()
 
 		for {
@@ -115,8 +135,13 @@ func (m *DbusNotificationManager) Start(ctx context.Context) (<-chan Notificatio
 
 				// Asynchronously extract the app icon in a background goroutine
 				// to prevent disk/image I/O from blocking the D-Bus signal receiver loop.
+				senders.Add(1)
 				go func(appName, appIcon, summary, body string, replacesId uint32, actions []string, hints map[string]interface{}, expireTimeout int32, hintsRaw map[string]dbus.Variant) {
-					base64Icon := m.extractor.Extract(appName, appIcon, hintsRaw)
+					defer senders.Done()
+					base64Icon, ok := m.extractIcon(ctx, appName, appIcon, hintsRaw)
+					if !ok {
+						return
+					}
 
 					m.logger.Debug("Dispatched processed notification event",
 						"app_name", appName,
