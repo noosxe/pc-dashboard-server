@@ -377,7 +377,6 @@ type desktopIndex struct {
 // desktopIcon returns the Icon= value for a desktop entry ID or application
 // name, matching the file name, then StartupWMClass, then Name.
 func (l *iconLookup) desktopIcon(query string) string {
-	query = strings.TrimSuffix(query, ".desktop")
 	if query == "" {
 		return ""
 	}
@@ -388,16 +387,28 @@ func (l *iconLookup) desktopIcon(query string) string {
 	if l.desktops == nil || time.Now().After(l.desktops.expires) {
 		l.desktops = buildDesktopIndex(l.subDirs("applications"))
 	}
-	if icon := l.desktops.byID[query]; icon != "" {
-		return icon
-	}
-	lower := strings.ToLower(query)
-	for _, m := range []map[string]string{l.desktops.byLowerID, l.desktops.byWMClass, l.desktops.byName} {
-		if icon := m[lower]; icon != "" {
+	for _, q := range idForms(query) {
+		if icon := l.desktops.byID[q]; icon != "" {
 			return icon
+		}
+		lower := strings.ToLower(q)
+		for _, m := range []map[string]string{l.desktops.byLowerID, l.desktops.byWMClass, l.desktops.byName} {
+			if icon := m[lower]; icon != "" {
+				return icon
+			}
 		}
 	}
 	return ""
+}
+
+// idForms returns an ID as given and, for senders that pass the file name,
+// without the ".desktop" suffix. Some IDs, such as org.telegram.desktop, end in
+// ".desktop" themselves, so the form as given comes first.
+func idForms(id string) []string {
+	if trimmed, ok := strings.CutSuffix(id, ".desktop"); ok {
+		return []string{id, trimmed}
+	}
+	return []string{id}
 }
 
 func buildDesktopIndex(dirs []string) *desktopIndex {

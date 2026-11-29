@@ -225,3 +225,21 @@ func TestLookup_RejectsPathLikeNames(t *testing.T) {
 		}
 	}
 }
+
+func TestLookup_DesktopEntryIDEndingInDesktop(t *testing.T) {
+	data := t.TempDir()
+	writeFile(t, filepath.Join(data, "applications", "org.example.desktop.desktop"),
+		[]byte("[Desktop Entry]\nIcon=chat\n"))
+	writeFile(t, filepath.Join(data, "applications", "plain.desktop"), []byte("[Desktop Entry]\nIcon=plain\n"))
+	writeFile(t, filepath.Join(data, "pixmaps", "chat.png"), pngBytes(t, 96, red))
+	writeFile(t, filepath.Join(data, "pixmaps", "plain.png"), pngBytes(t, 96, green))
+	writeFile(t, filepath.Join(data, "pixmaps", "org.icononly.desktop.png"), pngBytes(t, 96, blue))
+	e := testExtractor(t, data)
+
+	hint := func(id string) map[string]dbus.Variant {
+		return map[string]dbus.Variant{"desktop-entry": dbus.MakeVariant(id)}
+	}
+	assertIcon(t, e.Extract("", "", hint("org.example.desktop")), red, 96)
+	assertIcon(t, e.Extract("", "", hint("plain.desktop")), green, 96)
+	assertIcon(t, e.Extract("", "", hint("org.icononly.desktop")), blue, 96) // no entry installed
+}

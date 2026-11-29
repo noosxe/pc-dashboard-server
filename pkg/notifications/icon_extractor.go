@@ -59,7 +59,12 @@ func (e *IconExtractor) Extract(appName, appIcon string, hints map[string]dbus.V
 	}
 
 	// Desktop entry IDs are conventionally also icon names.
-	return e.resolveReference(strings.TrimSuffix(desktopEntry, ".desktop"))
+	for _, name := range idForms(desktopEntry) {
+		if result := e.resolveReference(name); result != "" {
+			return result
+		}
+	}
+	return ""
 }
 
 func stringHint(hints map[string]dbus.Variant, key string) string {
