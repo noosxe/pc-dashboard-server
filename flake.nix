@@ -18,7 +18,7 @@
 
           src = ./.;
 
-        vendorHash = "sha256-lJAZx1eMzd/6eg6KjD/qlt/8Eb7k8BWD9PnhaB4kBno=";
+        vendorHash = "sha256-6dmcHNaULZ/OUds/x1IRsv24DmIqw2NpU8Z+uGvXfVU=";
 
           ldflags = [ "-s" "-w" ];
 
